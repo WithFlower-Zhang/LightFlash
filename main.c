@@ -1,4 +1,9 @@
 #include "drive.c"
+#include <winhttp.h>
+#include <shellapi.h>
+#define APP_VERSION L"1.1.0"
+#define BUILD_DATE L"2026-12-23"
+#define RELEASE_PAGE L"https://github.com/WithFlower-Zhang/LightFlash-the-image-write-tool/releases/latest"
 enum {
   PICK = 10,
   REFRESH,
@@ -11,12 +16,17 @@ enum {
   INFO,
   NOTICE,
   BAR,
-  PERCENT
+  PERCENT,
+  UPDATE,
+  VERSION
 };
 static HWND ui[32];
 static HFONT fonts[4];
 static int dpi;
 static HBRUSH white;
+static volatile LONG updateBusy;
+static WCHAR updateMessage[256];
+#define UPDATE_DONE (WM_APP + 3)
 #define S(x) MulDiv((x), dpi, 96)
 #define BLUE RGB(28, 99, 215)
 #define INK RGB(24, 41, 65)
@@ -65,8 +75,53 @@ static void layout(void) {
   button(RESET, L"还原为普通 U 盘", 30, 417, 162, 44);
   button(STOP, L"停止写入", 330, 417, 115, 44);
   button(WRITE, L"开始写入", 458, 417, 150, 44);
-  label(6, L"写入与还原都会清除目标盘上的数据，请先备份。", 30, 482, 580, 23,
+  label(6, L"写入与还原都会清除目标盘上的数据，请先备份。", 30, 482, 390, 23,
         3);
+  label(VERSION, L"v" APP_VERSION L"  ·  更新于 " BUILD_DATE, 270, 520, 190,
+        24, 3);
+  button(UPDATE, L"检查更新", 478, 512, 130, 38);
+}
+static BOOL versionNewer(const WCHAR *tag) {
+  unsigned a=0,b=0,c=0,ca=0,cb=0,cc=0;
+  if (*tag==L'v'||*tag==L'V') tag++;
+  if (swscanf(tag,L"%u.%u.%u",&a,&b,&c)<2 || swscanf(APP_VERSION,L"%u.%u.%u",&ca,&cb,&cc)<2) return FALSE;
+  return a!=ca ? a>ca : b!=cb ? b>cb : c>cc;
+}
+static DWORD WINAPI updateWorker(void *unused) {
+  (void)unused;
+  HINTERNET session=WinHttpOpen(L"LightFlash/" APP_VERSION,WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0);
+  HINTERNET conn=NULL,req=NULL;
+  DWORD timeout=8000,statusCode=0,got=sizeof(statusCode),available=0,used=0;
+  char body[65536]; BOOL ok=FALSE;
+  wcscpy(updateMessage,L"检查更新失败，请检查网络或稍后重试。");
+  if(!session)goto finish;
+  WinHttpSetTimeouts(session,timeout,timeout,timeout,timeout);
+  conn=WinHttpConnect(session,L"api.github.com",INTERNET_DEFAULT_HTTPS_PORT,0);
+  if(!conn)goto finish;
+  req=WinHttpOpenRequest(conn,L"GET",L"/repos/WithFlower-Zhang/LightFlash-the-image-write-tool/releases/latest",NULL,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE);
+  if(!req)goto finish;
+  if(!WinHttpAddRequestHeaders(req,L"Accept: application/vnd.github+json\r\nUser-Agent: LightFlash\r\n",(DWORD)-1L,WINHTTP_ADDREQ_FLAG_ADD)||!WinHttpSendRequest(req,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)||!WinHttpReceiveResponse(req,NULL))goto finish;
+  if(!WinHttpQueryHeaders(req,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&statusCode,&got,WINHTTP_NO_HEADER_INDEX))goto finish;
+  if(statusCode==404){wcscpy(updateMessage,L"仓库无公开 Release，或仓库暂不可访问。");goto finish;}
+  if(statusCode!=200)goto finish;
+  while(WinHttpQueryDataAvailable(req,&available)&&available&&used+available<sizeof(body)-1){DWORD read=0;if(!WinHttpReadData(req,body+used,available,&read))goto finish;used+=read;}
+  body[used]=0;
+  const char *key=strstr(body,"\"tag_name\"");
+  if(!key||(key=strchr(key,':'))==NULL||(key=strchr(key,'\"'))==NULL)goto finish;
+  key++;const char *end=strchr(key,'\"');if(!end||end-key>63)goto finish;
+  WCHAR tag[64]={0};for(int i=0;i<end-key;i++)tag[i]=(WCHAR)(unsigned char)key[i];
+  if(versionNewer(tag))swprintf(updateMessage,N(updateMessage),L"发现新版本 %ls。点击“确定”打开 GitHub 下载页。",tag);
+  else swprintf(updateMessage,N(updateMessage),L"当前已是最新版本 v" APP_VERSION L"。GitHub 最新版：%ls",tag);
+  ok=TRUE;
+finish:
+  if(req)WinHttpCloseHandle(req);if(conn)WinHttpCloseHandle(conn);if(session)WinHttpCloseHandle(session);
+  InterlockedExchange(&updateBusy,0);PostMessageW(win,UPDATE_DONE,ok,0);return 0;
+}
+static void checkUpdate(void){
+  if(InterlockedCompareExchange(&updateBusy,1,0))return;
+  SetWindowTextW(ui[NOTICE],L"正在连接 GitHub 检查最新 Release…");EnableWindow(ui[UPDATE],FALSE);
+  HANDLE t=CreateThread(NULL,0,updateWorker,NULL,0,NULL);
+  if(t)CloseHandle(t);else{InterlockedExchange(&updateBusy,0);EnableWindow(ui[UPDATE],TRUE);SetWindowTextW(ui[NOTICE],L"无法启动更新检查。");}
 }
 static Disk *selected(void) {
   int i = (int)SendMessageW(ui[DEV], CB_GETCURSEL, 0, 0);
@@ -276,10 +331,22 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case RESET:
       start(3);
       break;
+    case UPDATE:
+      checkUpdate();
+      break;
     }
     return 0;
   case STEP:
     progress((int)w, (int)l);
+    return 0;
+  case UPDATE_DONE:
+    EnableWindow(ui[UPDATE], TRUE);
+    SetWindowTextW(ui[NOTICE], updateMessage);
+    if (w && wcsstr(updateMessage, L"发现新版本")) {
+      if (MessageBoxW(h, updateMessage, L"轻写更新",
+                      MB_YESNO | MB_ICONINFORMATION) == IDYES)
+        ShellExecuteW(h, L"open", RELEASE_PAGE, NULL, NULL, SW_SHOWNORMAL);
+    }
     return 0;
   case DONE: {
     int op = mode;
@@ -333,7 +400,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
   wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(2));
   RegisterClassW(&wc);
   DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-  RECT r = {0, 0, S(638), S(520)};
+  RECT r = {0, 0, S(638), S(560)};
   AdjustWindowRect(&r, style, FALSE);
   int x = r.right - r.left, y = r.bottom - r.top;
   win = CreateWindowW(wc.lpszClassName, L"轻写  ·  镜像写入工具", style,

@@ -1,5 +1,4 @@
 轻写 LightFlash 1.0 | Windows 10 x64
-一款轻量化、易操作、无广告的绿色免费镜像写入工具，基于C语言编写，可将ISO、IMG等原始镜像直接写入磁盘。
 
 使用前先备份数据。请将 LightFlash.exe 和镜像放在本机内置磁盘，双击程序并同意管理员权限请求。程序未签名。使用系统自带 Windows PowerShell 5.1 和 Storage 模块查询设备及还原分区。
 

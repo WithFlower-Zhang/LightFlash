@@ -1,5 +1,6 @@
 # 轻写 · LightFlash
-
+一款轻量化、易操作、无广告的绿色免费镜像写入工具，基于C语言编写，可将ISO、IMG等原始镜像直接写入磁盘。
+<img width="643" height="560" alt="image" src="https://github.com/user-attachments/assets/59ae5c8c-d310-4696-9af8-460b18df24d9" />
 Windows 10 x64 原生中文磁盘镜像写入工具。界面和写入引擎使用 C / Win32，设备查询和分区还原使用 Windows PowerShell 的 Storage 模块。
 
 > **写入和还原都可能导致目标磁盘全部数据丢失。** 先备份，并按磁盘编号、型号和容量核对目标。还原会创建新的 exFAT 分区，不能恢复旧分区布局或文件。
